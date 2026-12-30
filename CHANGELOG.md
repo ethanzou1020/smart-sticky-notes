@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.5 — 2026-12-30
+
+- Fixed inline `@AI` rejecting valid function formulas with spaceless arguments, such as `sum(12000,345,678,901,23,456)`, because the numeric checker mistook argument commas for thousands-grouping separators.
+- Grouping separators are now recognized only when the whole comma-separated digit run has grouped-number shape; ordinary function arguments keep their commas. The AI prompt also asks for `sum(a, b, c)` style spacing.
+- Inline calculations now preserve leading function calls, grouping parentheses, decimals and unary signs before the first digit, so a validated AI formula like `sum(...) =` can render its local result instead of losing its prefix.
+- Added regressions for the reported note shape, all-three-digit leading arguments, invented arguments, unary negatives, leading parentheses and direct inline `sum(...)`. Automated checks: 34 suites / 327 checks; runtime self-test: 25.
+
 ## 0.2.4 — 2026-12-30
 
 - Line-end calculation results are now live reference sources with stable calculation-anchor UUIDs. Drag a result chip to the same or another note; downstream references and calculations stay reactive, including chained calculations.

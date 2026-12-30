@@ -97,7 +97,7 @@ A native macOS scratchpad with live inline numbers, note-local arithmetic, and a
 
 ```bash
 cd smart-sticky-notes
-./scripts/check.sh        # 34 个套件、321 项检查
+./scripts/check.sh        # 34 个套件、327 项检查
 swift build -c release --product SmartSticky
 ./scripts/build_app.sh    # 组装并 ad-hoc 签名 artifacts/SmartSticky.app
 open artifacts/SmartSticky.app
@@ -150,6 +150,7 @@ swift run SmartSticky --snapshot artifacts/snapshots  # 离屏渲染真实 Swift
 ```
 
 - 类型：计算题。模型只可返回单行算式，数字字面量必须来自便签正文/要求，不能返回结果常数、等式、`@列`、旧 `$n` 引用或白名单外的函数；本地校验后再计算，原命令行被替换为算式 + `=`，结果直接显示在行尾。
+- 函数参数不会和千分位混淆：`sum(12000,345,678,901,23,456)` 中的逗号会保留为参数分隔符，0.2.5 起可直接校验并算出结果；如果模型真的引入了便签里没有的数字，仍会被本机拦截并提示，这不是 API Key 或配置错误。
 - 开放题：
 
 ```text
@@ -184,11 +185,11 @@ swift run SmartSticky --snapshot artifacts/snapshots  # 离屏渲染真实 Swift
 ## 测试与验收
 
 ```text
-scripts/check.sh     34 套件 / 321 项
+scripts/check.sh     34 套件 / 327 项
 SmartSticky --self-test   25 项
 ```
 
-覆盖：TSV/xlsx 读取与聚合、公式与跨便签引用图、旧数据迁移（含 schema 2 行尾算式补锚点）、数字扫描/锚点身份、行尾结果作为活引用（同张/跨张、传播、持久化、撤销、自引用拒绝、循环依赖）、窗口钉住状态持久化、JSON 持久化、撤销、Excel 来源错误、AI 公式校验、Mock Chat Completions、行尾自动计算（普通数字/实时引用/单位换算/错误）、`@AI` 双模式解析与安全校验、钥匙串更新与 Key 保留。
+覆盖：TSV/xlsx 读取与聚合、公式与跨便签引用图、旧数据迁移（含 schema 2 行尾算式补锚点）、数字扫描/锚点身份、行尾结果作为活引用（同张/跨张、传播、持久化、撤销、自引用拒绝、循环依赖）、窗口钉住状态持久化、JSON 持久化、撤销、Excel 来源错误、AI 公式校验（含无空格函数参数）、Mock Chat Completions、行尾自动计算（普通数字/实时引用/单位换算/错误/函数与前导符号）、`@AI` 双模式解析与安全校验、钥匙串更新与 Key 保留。
 
 已做过真实桌面环境检查，包括：整纸输入、数字底纹、同张拖拽并实时更新、跨便签引用传播、退出重开恢复、行尾直接计算、0.2.4 把行尾结果小签真实拖到同张下一行，并把来源算式中的 `3000` 改为 `4000` 后看到来源与下游引用同时从 `13000` 更新为 `14000`；图钉按钮切换窗口层级；`@AI` 真实服务调用（评价类回答与计算算式两种模式）、设置窗口和引导式配置。
 

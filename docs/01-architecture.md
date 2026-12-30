@@ -1,7 +1,7 @@
 # 智能便纸签 · 技术架构（0.2）
 
 日期：2026-12-30  
-版本：0.2.4（自由纸面 + 数字/计算结果活引用 + 行尾计算 / @AI 双模式 + 按张置顶）
+版本：0.2.5（自由纸面 + 数字/计算结果活引用 + 行尾计算 / @AI 双模式 + 按张置顶）
 
 ## 1. 0.2 的架构变化
 
@@ -48,7 +48,7 @@ Sources/
     Views/NoteView.swift         # 纸面主视图；header / Excel 源栏 / 正文 / 轻 footer / 可选计算抽屉
     Views/LineRowView.swift      # 旧公式行，仅在可选抽屉显示
     Views/SettingsView.swift     # 引导式 AI 配置
-  SmartStickyChecks/main.swift   # 34 套件 321 项（无 XCTest 环境）
+  SmartStickyChecks/main.swift   # 34 套件 327 项（无 XCTest 环境）
 ```
 
 ## 4. 数据模型
@@ -128,12 +128,12 @@ struct InlineCalculationAnchor { var id: UUID; var equalsUTF16Location: Int }
 - `endpointURL` 直接拒绝网页聊天主机（chat.deepseek.com、chatgpt.com、chat.openai.com、claude.ai、gemini.google.com），避免把聊天网页误当 API。
 - Keychain 访问控制绑定代码签名；本版本每次重编译 ad-hoc 签名变化，首次读取真实 Key 时 macOS 可能弹出授权，用户允许即可。设置页不触发解密。
 
-## 7. 行尾自动计算与句内 @AI（0.2.4）
+## 7. 行尾自动计算与句内 @AI（0.2.5）
 
 ### 7.1 行尾 `=`
 
-- `InlineCalculationDetector` 扫描 `bodyRuns` 的视图文本（引用仍占一个 UTF-16 单位）。每行去尾空白后若最后字符为 `=`/`＝`，则取等号左侧；从首个 ASCII 数字开始的尾部被视为候选算式。要求至少有一个数字，并含 `+ - * / ^ %`、函数括号或 ` to `，因此编号 `A1200 =` 不会误触发。
-- 引用值代入：检测器建立 `view UTF-16 location → InlineReference` 映射；等号左侧每个 `U+FFFC` 通过 `NoteStore.inlineValue` 递归解析成当前显示值，再转换为数值字面量（去千分位、百分数除100、万/亿展开）。若引用失效、来源算式错误或成环，则该行仍保留候选与锚点，但代入不可求值占位，由本地引擎报错，界面显示“算式有误”而不是静默消失或伪造旧结果；来源恢复后同一锚点继续可算。普通数字则机械去除数字间逗号并统一全角运算符。
+- `InlineCalculationDetector` 扫描 `bodyRuns` 的视图文本（引用仍占一个 UTF-16 单位）。每行去尾空白后若最后字符为 `=`/`＝`，则取等号左侧：从首个数字向左吸收属于表达式的前导函数调用、分组括号、小数点和一元正负号，纯正文前缀被忽略（因此 `sum(...) =`、`-1200 + 200 =`、`（100 + 200）× 2 =` 都能识别）。要求至少有一个数字，并含 `+ - * / ^ %`、函数括号或 ` to `，因此编号 `A1200 =` 不会误触发。
+- 引用值代入：检测器建立 `view UTF-16 location → InlineReference` 映射；等号左侧每个 `U+FFFC` 通过 `NoteStore.inlineValue` 递归解析成当前显示值，再转换为数值字面量（去千分位、百分数除100、万/亿展开）。若引用失效、来源算式错误或成环，则该行仍保留候选与锚点，但代入不可求值占位，由本地引擎报错，界面显示“算式有误”而不是静默消失或伪造旧结果；来源恢复后同一锚点继续可算。普通数字的千分位逗号只在整个“数字-逗号”串形状合法（首组 1–3 位、后续每组恰好 3 位）时去除；不合法为分组串的逗号保留为函数参数分隔符，避免把 `sum(12000,345,678,901,23,456)` 误并成一个大数。
 - `NoteStore.inlineCalculations` 为每个候选附上 `InlineCalculation.id`（来自 `calculationAnchors`），把规范化算式交给 `FormulaEngine`（临时单行 engine input）求值。数值本身是运行时派生数据，不写回正文、不进入状态 JSON；稳定 ID 与 `=` 的位置随锚点持久化。
 - `InlineNoteTextView.draw(_:)` 在文字绘制之后，按 `=` 字符的 glyph bounding rect 在右侧画圆角结果签（成功为等宽数字字重，失败为红色“算式有误”）。它不占字符、不改变光标索引；0.2.4 起有效结果小签可按住拖动，载荷 `source: .calculation` 与结果 ID，拖到别处后成为 `InlineReference.sourceCalculationID` 引用。算式或来源改变时经 store 发布/本地编辑后的 `refreshInlineCalculations` 立即重绘。结果可能在窄宽度换行后显示在等号所在行尾部。
 - `updateBodyRuns` 与加载迁移同时调和数字锚点和行尾计算锚点：用同一 `TextEditMap` 投影旧 `=` 位置，新文档中仍为行尾算式的候选复用旧 UUID，否则移除；新建的算式获新 UUID。这样修改算式中的数字、在其前后插入文本不会把“结果身份”变成另一行，下游引用继续跟随。删除来源后，失效引用仍留住 `sourceCalculationID`；撤销恢复原便签与锚点即恢复引用。
@@ -142,7 +142,7 @@ struct InlineCalculationAnchor { var id: UUID; var equalsUTF16Location: Int }
 
 - `InlineNoteTextView.insertNewline` 先调用 Coordinator 的命令检测。仅当光标位于当前行末尾且该行（trim 前导空白）以 `@AI` 或 `#AI` 开头时消费回车；否则走正常换行。`@AI` 后必须不是 ASCII 字母/数字/下划线，以降低误触。
 - 无要求：直接给本地提示，不发请求。无配置：只做 `loadWithoutReadingKey` 元数据检查并显示错误条。有配置且指令非空：读取钥匙串配置（首次触发系统授权是预期行为），创建可取消 Task，状态显示 loading。
-- `AIClient.translateInline` 用单独系统提示；请求为 `AIInlineRequest(instruction, noteText)`，其中正文由当前 BodyRuns 渲染（引用用当前值替换）。模型先判断请求类型并只输出 JSON：计算题 `{"kind":"formula","expression":"..."}`、评审/建议类开放题 `{"kind":"answer","answer":"..."}`、无法处理 `{"kind":"error","error":"..."}`。提示要求计算题不返回结果/等式/@列/$旧引用/正文外数字；开放题 1–4 句纯文本，基于上下文和可靠常识，不编造性能数据、市场价、真实体验或新计算，证据不足要说明边界。
+- `AIClient.translateInline` 用单独系统提示；请求为 `AIInlineRequest(instruction, noteText)`，其中正文由当前 BodyRuns 渲染（引用用当前值替换）。模型先判断请求类型并只输出 JSON：计算题 `{"kind":"formula","expression":"..."}`、评审/建议类开放题 `{"kind":"answer","answer":"..."}`、无法处理 `{"kind":"error","error":"..."}`。提示要求计算题不返回结果/等式/@列/$旧引用/正文外数字，并要求函数参数用逗号加空格分隔（如 `sum(12000, 345, 678)`）；开放题 1–4 句纯文本，基于上下文和可靠常识，不编造性能数据、市场价、真实体验或新计算，证据不足要说明边界。即使模型没加空格，本机 0.2.5 也会把整段不合法的分组串保留为参数，而不是折成千分位。
 - `translateInline` 解析为 `AIInlinePlan.formula(String)` 或 `.answer(String)`。计算分支 `InlineAIExpressionValidator` 复核：既有语法/函数白名单，又拒绝等号、最终常数、改写数字（允许正文数字去千分位、百分数/万/亿变体）、@/$，本地引擎试算。开放分支 `InlineAIAnswerValidator` 限制非空、≤1200 字、≤12 行、拒绝代码围栏（```）和控制字符；它只是普通便签文本，不作为代码执行。
 - 本地替换前再次确认原命令行未被用户改动（NSRange 文本相等）。formula 分支通过 `shouldChangeText` + `textStorage.replaceCharacters` + `didChangeText` 把整行换为 “规范化算式 + =”，光标放末尾，derived 计算 overlay 自动显示本地结果；answer 分支保留原问题并在下一行写入“AI：回答”，同样可编辑。Cancel/错误/返回时行已变化均保留原句或显示错误提示，不写入部分结果。
 - 安全与隐私：仅用户按回车发起；不自动轮询，不后台重试；错误信息显示在便签底部，Key 不进日志/状态。
@@ -166,7 +166,7 @@ struct InlineCalculationAnchor { var id: UUID; var equalsUTF16Location: Int }
 ## 10. 构建、自检与交付
 
 - 环境：macOS 26.3 arm64、Swift 6.3.3、Command Line Tools，无 XCTest；测试是可执行的 `SmartStickyChecks`。
-- `./scripts/check.sh` 34/34、321/321；`--self-test` 25 项；`--snapshot` 更新桌面、Excel、结果引用三张离屏样张（AI 设置图保留既有真机截图）。
-- `./scripts/build_app.sh` 生成 ad-hoc 签名 `.app`；0.2.4 (build 6) 安装到应用程序目录的副本通过 `codesign --verify --deep --strict`。
+- `./scripts/check.sh` 34/34、327/327；`--self-test` 25 项；`--snapshot` 更新桌面、Excel、结果引用三张离屏样张（AI 设置图保留既有真机截图）。
+- `./scripts/build_app.sh` 生成 ad-hoc 签名 `.app`；0.2.5 (build 7) 安装到应用程序目录的副本通过 `codesign --verify --deep --strict`。
 - 资源不通过 SwiftPM `Bundle.module`，打包脚本把 mathjs/engine/licenses 放入 `Contents/Resources`，避免破坏签名。
 - 运行时故障经验：NSTextView 必须显式构造 TextKit 三件套；SwiftUI 离屏缓存若只看到占位/空白要检查 textStorage 是否非 nil。当前 snapshot 实际渲染正文与引用，用于回归视觉。

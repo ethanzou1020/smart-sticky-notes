@@ -853,6 +853,24 @@ func checkInlineCalculations() throws {
     calculations = store.inlineCalculations(noteID: noteID)
     checkEqual(calculations.count, 1, "invalid arithmetic still recognized")
     check(calculations.first?.result.error != nil, "invalid arithmetic reports an error")
+    store.setBodyText(noteID: noteID, text: "合计：sum(12000,345,678,901,23,456) =")
+    checkEqual(
+        store.inlineCalculations(noteID: noteID).first?.result.display,
+        "14403",
+        "unspaced function arguments are not mistaken for thousands separators"
+    )
+    store.setBodyText(noteID: noteID, text: "-1200 + 200 =")
+    checkEqual(
+        store.inlineCalculations(noteID: noteID).first?.result.display,
+        "-1000",
+        "leading unary sign belongs to the inline expression"
+    )
+    store.setBodyText(noteID: noteID, text: "（100 + 200） × 2 =")
+    checkEqual(
+        store.inlineCalculations(noteID: noteID).first?.result.display,
+        "600",
+        "leading grouping parenthesis belongs to the inline expression"
+    )
     checkEqual(store.evaluateInlineExpression("2 + 3 * 4").display, "14", "standalone engine evaluation")
     store.setBodyText(noteID: noteID, text: "重量 65 kg to lb =")
     checkEqual(
@@ -1169,6 +1187,36 @@ func checkInlineAIExpressionValidator() throws {
         InlineAIExpressionValidator.validate(expression: "round(12846 / 4900)", sourceText: note) == nil,
         "allowed function using existing numbers accepted"
     )
+    let componentNote = """
+    项目A 12000
+    项目B 345
+    项目C 678
+    项目D 901
+    项目E 23
+    项目F 456
+    @AI汇总计算上面的数字
+    """
+    check(
+        InlineAIExpressionValidator.validate(
+            expression: "sum(12000,345,678,901,23,456)",
+            sourceText: componentNote
+        ) == nil,
+        "unspaced AI function arguments keep their comma separators"
+    )
+    check(
+        InlineAIExpressionValidator.validate(
+            expression: "sum(345,678,901,23,456)",
+            sourceText: componentNote
+        ) == nil,
+        "three-digit leading function arguments are not collapsed as grouping"
+    )
+    check(
+        InlineAIExpressionValidator.validate(
+            expression: "sum(12000,345,678,901,23,457)",
+            sourceText: componentNote
+        ) != nil,
+        "invented argument still rejected after comma normalization"
+    )
     let percentSource = "预算下降 18.5%，原价 12846 元。"
     check(
         InlineAIExpressionValidator.validate(
@@ -1281,7 +1329,7 @@ func checkAIInlineClientWithMockServer() throws {
     }
     let opinionRequest = AIInlineRequest(
         instruction: "我上面的搭配性价比如何",
-        noteText: "Aeathos 车架 11000\nDa 牙盘 720\n轮组 4900\n套件 6000"
+        noteText: "总价 12000 元\n升级件 4900 元\n运费 600 元"
     )
     switch runAsync({ try await client.translateInline(opinionRequest) }) {
     case .success(let plan):

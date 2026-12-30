@@ -183,19 +183,14 @@ public enum InlineCalculationDetector {
     }
 
     /// Returns `(displayExpression, engineExpression)`. Leading prose labels
-    /// before the first digit are ignored so `预算：120 + 80 =` works too.
+    /// before the expression are ignored so `预算：120 + 80 =` works too.
+    /// Unlike an earlier version, this keeps function calls such as
+    /// `sum(1, 2)`, leading grouping parentheses, decimals like `.5`, and a
+    /// unary sign that belong to the expression before its first digit.
     public static func extractExpression(from lineBeforeEquals: String) -> (String, String)? {
         let nsLine = lineBeforeEquals as NSString
-        var firstDigit = NSNotFound
-        for index in 0..<nsLine.length {
-            let unit = nsLine.character(at: index)
-            if unit >= 0x30, unit <= 0x39 {
-                firstDigit = index
-                break
-            }
-        }
-        guard firstDigit != NSNotFound else { return nil }
-        var raw = nsLine.substring(from: firstDigit)
+        guard let expressionStart = leadingExpressionStart(in: nsLine) else { return nil }
+        var raw = nsLine.substring(from: expressionStart)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { return nil }
         let normalized = normalizeExpressionForEvaluation(raw)
@@ -209,6 +204,90 @@ public enum InlineCalculationDetector {
         return (raw, normalized)
     }
 
+    /// Finds the first character of the arithmetic suffix. We start at the
+    /// first digit and walk left over wrappers that clearly belong to the
+    /// expression: `sum(...)`, nested calls, grouping parentheses, a decimal
+    /// point, or a unary sign. Plain prose before those wrappers is left out.
+    private static func leadingExpressionStart(in line: NSString) -> Int? {
+        let length = line.length
+        let firstDigit = (0..<length).first { index in
+            let unit = line.character(at: index)
+            return unit >= 0x30 && unit <= 0x39
+        }
+        guard var cursor = firstDigit else { return nil }
+        var start = cursor
+
+        while cursor > 0 {
+            var previous = cursor - 1
+            while previous >= 0, isSpace(line.character(at: previous)) {
+                previous -= 1
+            }
+            guard previous >= 0 else { break }
+            let unit = line.character(at: previous)
+
+            if unit == 0x28 || unit == 0xFF08 {
+                // An opening parenthesis belongs to the expression, and so
+                // does an identifier immediately before it (a function call).
+                start = previous
+                cursor = previous
+                var nameEnd = previous - 1
+                while nameEnd >= 0, isSpace(line.character(at: nameEnd)) {
+                    nameEnd -= 1
+                }
+                if nameEnd >= 0, isIdentifierPart(line.character(at: nameEnd)) {
+                    var nameStart = nameEnd
+                    while nameStart > 0, isIdentifierPart(line.character(at: nameStart - 1)) {
+                        nameStart -= 1
+                    }
+                    start = nameStart
+                    cursor = nameStart
+                }
+                continue
+            }
+
+            if unit == 0x2B || unit == 0x2D || unit == 0x2E
+                || unit == 0xFF0B || unit == 0xFF0D || unit == 0x2212 {
+                // Include a unary sign or the dot of a leading decimal only
+                // when it starts a token, not when it is a binary operator
+                // after another value.
+                var before = previous - 1
+                while before >= 0, isSpace(line.character(at: before)) {
+                    before -= 1
+                }
+                let isBoundary: Bool
+                if before < 0 {
+                    isBoundary = true
+                } else {
+                    let boundary = line.character(at: before)
+                    isBoundary = boundary == 0x28 || boundary == 0xFF08
+                        || boundary == 0x2C || boundary == 0xFF0C
+                        || boundary == 0x3A || boundary == 0xFF1A
+                        || boundary == 0x2B || boundary == 0x2D || boundary == 0x2A
+                        || boundary == 0x2F || boundary == 0x5E || boundary == 0x25
+                        || boundary == 0xFF0B || boundary == 0xFF0D || boundary == 0x2212
+                }
+                if isBoundary {
+                    start = previous
+                    cursor = previous
+                    continue
+                }
+            }
+            break
+        }
+        return start
+    }
+
+    private static func isSpace(_ unit: unichar) -> Bool {
+        unit == 0x20 || unit == 0x09 || unit == 0x0D
+    }
+
+    private static func isIdentifierPart(_ unit: unichar) -> Bool {
+        (unit >= 0x30 && unit <= 0x39)
+            || (unit >= 0x41 && unit <= 0x5A)
+            || (unit >= 0x61 && unit <= 0x7A)
+            || unit == 0x5F
+    }
+
     public static func normalizeOperators(_ expression: String) -> String {
         let map: [Character: Character] = [
             "“": "\"", "”": "\"", "‘": "'", "’": "'",
@@ -220,19 +299,39 @@ public enum InlineCalculationDetector {
         return String(expression.map { map[$0] ?? $0 })
     }
 
-    /// Normalizes full-width operators and removes thousands-grouping commas
-    /// (only a comma between digits with exactly three following digits, so
-    /// ordinary function argument separators such as `round(12846, 2)` stay).
+    /// Normalizes full-width operators and removes thousands-grouping commas.
+    /// A whole run such as `12,846` or `1,234,567` is grouping only when its
+    /// first group has 1–3 digits and every later group has exactly 3. Runs
+    /// that do not have that shape are function arguments and keep their
+    /// commas; deciding comma-by-comma would turn `sum(11000,699,720,188)` into
+    /// a completely different number.
     public static func normalizeExpressionForEvaluation(_ expression: String) -> String {
         removingGroupingCommas(normalizeOperators(expression))
     }
 
     private static func removingGroupingCommas(_ expression: String) -> String {
-        guard let regex = try? NSRegularExpression(pattern: #"(?<=\d),(?=\d{3}(?!\d))"#) else {
+        guard let regex = try? NSRegularExpression(pattern: #"\d+(?:,\d+)+"#) else {
             return expression
         }
-        let range = NSRange(location: 0, length: (expression as NSString).length)
-        return regex.stringByReplacingMatches(in: expression, range: range, withTemplate: "")
+        let nsExpression = expression as NSString
+        let matches = regex.matches(
+            in: expression,
+            range: NSRange(location: 0, length: nsExpression.length)
+        )
+        guard !matches.isEmpty else { return expression }
+        let result = NSMutableString(string: expression)
+        for match in matches.reversed() {
+            let run = nsExpression.substring(with: match.range)
+            let groups = run.split(separator: ",", omittingEmptySubsequences: false)
+            guard groups.count > 1,
+                  let first = groups.first,
+                  (1...3).contains(first.count),
+                  groups.dropFirst().allSatisfy({ $0.count == 3 }) else {
+                continue
+            }
+            result.replaceCharacters(in: match.range, with: groups.joined())
+        }
+        return result as String
     }
 }
 
