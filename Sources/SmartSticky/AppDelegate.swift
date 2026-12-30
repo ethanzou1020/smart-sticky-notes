@@ -104,7 +104,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func showAbout() {
         showAlert(
             title: "智能便纸签",
-            message: "0.2.3 · 自由书写版\n\n一张常驻桌面的活便签：像平时一样随便写。句子里拖来的数字仍是活引用，行尾写 “=” 就直接算出结果；行首写 “@AI” 加问题再回车：计算题由 AI 生成算式、本机计算，评价/建议类问题由 AI 直接回答。"
+            message: "0.2.4 · 自由书写版\n\n一张常驻桌面的活便签：像平时一样随便写。句子里拖来的数字和行尾 “=” 算出的结果都是可拖拽的活值；行首写 “@AI” 加问题再回车：计算题由 AI 生成算式、本机计算，评价/建议类问题由 AI 直接回答。"
         )
     }
 

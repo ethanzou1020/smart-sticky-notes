@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.4 — 2026-12-30
+
+- Line-end calculation results are now live reference sources with stable calculation-anchor UUIDs. Drag a result chip to the same or another note; downstream references and calculations stay reactive, including chained calculations.
+- Result references are persisted, safe against self-insertion into their own source line, propagate source edits, survive delete/undo, and report broken or cyclic dependencies instead of stale values.
+- Schema 2 existing calculation lines receive stable anchors on migration; state schema moves to 4 with backward-compatible decoding.
+- Notes are no longer always-on-top by default. Each note has an independent persisted pin button (normal vs. floating window level); minimum size stays 320×180.
+- Added regression coverage for result-as-reference propagation/cycles/persistence/undo, same-note chained calculations, pin persistence, schema migration, and drag payload round-trips. Automated checks now 34 suites / 321 checks; runtime self-test 25 checks. Refreshed UI snapshots with a reference-demo note.
+
 ## 0.2.3 — 2026-12-30
 
 - `@AI` / `#AI` is now dual-mode: calculation requests return a validated formula evaluated locally; open-ended evaluation/advice requests return a short AI-written answer below the prompt (`AI：...`).

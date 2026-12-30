@@ -59,6 +59,26 @@ struct NoteView: View {
             }
             Spacer(minLength: 6)
             Button {
+                store.setPinned(noteID: noteID, isPinned: !note.isPinned)
+            } label: {
+                Image(systemName: note.isPinned ? "pin.fill" : "pin")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .frame(width: 22, height: 20)
+                    .background(
+                        Circle()
+                            .fill(Color.white.opacity(note.isPinned ? 0.42 : 0))
+                            .frame(width: 20, height: 20)
+                    )
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(
+                note.isPinned
+                    ? Color.accentColor.opacity(0.90)
+                    : PaperTheme.ink.opacity(0.48)
+            )
+            .help(note.isPinned ? "取消置顶：回到普通窗口层" : "钉在最前：只固定这张便签")
+            .accessibilityLabel(note.isPinned ? "取消置顶" : "钉在最前")
+            Button {
                 actions.tear(noteID)
             } label: {
                 Image(systemName: "xmark")

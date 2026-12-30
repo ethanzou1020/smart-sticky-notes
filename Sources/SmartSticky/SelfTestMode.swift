@@ -95,8 +95,13 @@ enum SelfTestMode {
         )
         let panel = try required(controller.testingPanel, "note panel")
 
-        try check(panel.isFloatingPanel, "panel is floating")
-        try check(panel.level == .floating, "panel level is floating")
+        try check(panel.level == .normal, "panel level is normal by default")
+        store.setPinned(noteID: targetNoteID, isPinned: true)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        try check(panel.level == .floating, "pinned panel level is floating")
+        store.setPinned(noteID: targetNoteID, isPinned: false)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        try check(panel.level == .normal, "unpinned panel level is normal")
         try check(panel.canBecomeKey, "panel can become key")
         try check(panel.hidesOnDeactivate == false, "panel stays visible when app deactivates")
         try check(panel.isMovableByWindowBackground, "panel can be dragged by its background")
@@ -104,7 +109,14 @@ enum SelfTestMode {
         try check(panel.styleMask.contains(.fullSizeContentView), "panel uses full-size content")
         try check(panel.collectionBehavior.contains(.canJoinAllSpaces), "panel joins all spaces")
         try check(panel.isReleasedWhenClosed == false, "panel is retained while referenced")
-        try check(panel.minSize.width >= 320 && panel.minSize.height >= 124, "panel minimum size")
+        let clampedSize = controller.windowWillResize(
+            panel,
+            to: NSSize(width: 100, height: 100)
+        )
+        try check(
+            clampedSize.width >= 320 && clampedSize.height >= 180,
+            "window resize delegate enforces minimum size"
+        )
         try check(panel.contentView != nil, "panel has a hosting content view")
 
         let visibleScreens = NSScreen.screens.map(\.visibleFrame)
@@ -155,6 +167,15 @@ enum SelfTestMode {
         try check(
             InlineAnchorPayload(token: "smartsticky-inline:not-a-uuid") == nil,
             "invalid inline drag payload rejected"
+        )
+        let calculationPayload = InlineAnchorPayload(
+            noteID: sourceNoteID,
+            anchorID: UUID(),
+            source: .calculation
+        )
+        try check(
+            InlineAnchorPayload(token: calculationPayload.token) == calculationPayload,
+            "calculation result drag payload round trip"
         )
         try check(panel.isVisible == false, "self-test did not order any panel on screen")
 

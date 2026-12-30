@@ -70,6 +70,34 @@ enum SnapshotMode {
             text: "这一页先记下：SUV 样本量 40，重点看转化率。\n\n数据只是贴在纸边，备注还是随便写。"
         )
 
+        // A line-end result dragged into the next line becomes a live input
+        // there, and can itself feed another line-end calculation.
+        let resultNoteID = store.createNote(frame: WindowFrame(width: 380, height: 300))
+        _ = store.setBodyText(
+            noteID: resultNoteID,
+            text: "本单采购：6000 + 4000 + 3000 =\n两单预算："
+        )
+        let resultSource = try required(store.note(resultNoteID), "result source note")
+        let resultAnchor = try required(
+            resultSource.calculationAnchors.first,
+            "result source calculation anchor"
+        )
+        _ = try required(
+            store.insertInlineCalculationReference(
+                targetNoteID: resultNoteID,
+                atViewIndex: resultSource.bodyViewLength,
+                sourceNoteID: resultNoteID,
+                sourceCalculationID: resultAnchor.id
+            ),
+            "snapshot result reference"
+        )
+        let referencedNote = try required(store.note(resultNoteID), "referenced note")
+        _ = store.updateBodyRuns(
+            noteID: resultNoteID,
+            runs: referencedNote.bodyRuns + [.literal(" × 2 =")]
+        )
+        store.setPinned(noteID: resultNoteID, isPinned: true)
+
         let actions = NoteActions(
             tear: { _ in },
             reloadExcelFromClipboard: { _ in },
@@ -87,6 +115,17 @@ enum SnapshotMode {
             desktopView,
             size: NSSize(width: 380, height: 300),
             to: directory.appendingPathComponent("desktop-note.png")
+        )
+
+        let resultView = NoteView(
+            store: store,
+            noteID: resultNoteID,
+            actions: actions
+        )
+        try render(
+            resultView,
+            size: NSSize(width: 380, height: 300),
+            to: directory.appendingPathComponent("result-reference.png")
         )
 
         let excelView = NoteView(

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import SmartStickyCore
 
@@ -65,6 +66,7 @@ final class StickyPanel: NSPanel {
 
 final class NoteWindowController: NSObject, NSWindowDelegate {
     let noteID: UUID
+    private static let minimumSize = NSSize(width: 320, height: 180)
 
     /// Internal accessor for the app's headless self-test. The panel is never
     /// ordered on screen by that mode.
@@ -74,6 +76,7 @@ final class NoteWindowController: NSObject, NSWindowDelegate {
     private let actions: NoteActions
     private var panel: StickyPanel!
     private var closingForDeletion = false
+    private var pinCancellable: AnyCancellable?
 
     init(store: NoteStore, noteID: UUID, actions: NoteActions) {
         self.store = store
@@ -93,8 +96,10 @@ final class NoteWindowController: NSObject, NSWindowDelegate {
         panel.title = note.displayName
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
-        panel.isFloatingPanel = true
-        panel.level = .floating
+        // Desktop notes behave like normal windows by default. A note can be
+        // pinned per-note from its header when the user wants a reference to
+        // stay visible while working in another app.
+        panel.level = .normal
         panel.hidesOnDeactivate = false
         panel.becomesKeyOnlyIfNeeded = false
         panel.isMovableByWindowBackground = true
@@ -102,7 +107,7 @@ final class NoteWindowController: NSObject, NSWindowDelegate {
         panel.isOpaque = true
         panel.backgroundColor = PaperTheme.nsColor(note.colorIndex)
         panel.hasShadow = true
-        panel.minSize = NSSize(width: 320, height: 180)
+        panel.minSize = Self.minimumSize
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.appearance = NSAppearance(named: .aqua)
         panel.isExcludedFromWindowsMenu = true
@@ -117,6 +122,13 @@ final class NoteWindowController: NSObject, NSWindowDelegate {
         panel.contentView = hostingView
         panel.setFrame(frame, display: false)
         self.panel = panel
+
+        pinCancellable = store.$state
+            .map { state in state.notes.first(where: { $0.id == noteID })?.isPinned ?? false }
+            .removeDuplicates()
+            .sink { [weak self] pinned in
+                self?.applyPinState(pinned)
+            }
 
         let sanitized = ScreenGeometry.windowFrame(from: frame)
         if sanitized != note.frame {
@@ -148,6 +160,18 @@ final class NoteWindowController: NSObject, NSWindowDelegate {
 
     func windowDidResize(_ notification: Notification) {
         persistFrame()
+    }
+
+    func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
+        NSSize(
+            width: max(frameSize.width, Self.minimumSize.width),
+            height: max(frameSize.height, Self.minimumSize.height)
+        )
+    }
+
+    private func applyPinState(_ pinned: Bool) {
+        guard let panel else { return }
+        panel.level = pinned ? .floating : .normal
     }
 
     private func persistFrame() {

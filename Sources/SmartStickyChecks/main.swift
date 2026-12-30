@@ -249,6 +249,7 @@ func checkPersistence() throws {
         sourceNoteID: noteA, sourceLineID: lineA
     ), "persisted reference")
     store.updateExpression(noteID: noteB, lineID: lineB, expression: "$1 * 2")
+    store.setPinned(noteID: noteB, isPinned: true)
     store.saveNow()
 
     let fileAttributes = try FileManager.default.attributesOfItem(atPath: store.storageURL.path)
@@ -265,6 +266,10 @@ func checkPersistence() throws {
     checkEqual(reopened.results[lineB]?.display, "186", "results recomputed")
     checkEqual(reopened.line(noteID: noteB, lineID: lineB)?.refs.count, 1, "refs restored")
     checkEqual(reopened.line(noteID: noteB, lineID: lineB)?.refs.first?.noteID, noteA, "ref target restored")
+    checkEqual(reopened.note(noteB)?.isPinned, true, "pin state persists")
+    checkEqual(reopened.note(noteA)?.isPinned, false, "other notes stay unpinned")
+    reopened.setPinned(noteID: noteB, isPinned: false)
+    checkEqual(reopened.note(noteB)?.isPinned, false, "pin can be turned off")
 }
 
 func checkDeleteUndo() throws {
@@ -882,10 +887,241 @@ func checkInlineCalculations() throws {
         "calculation updates when a referenced source changes"
     )
     store.deleteNote(noteID: sourceID)
+    let brokenCalculations = store.inlineCalculations(noteID: budgetID)
+    checkEqual(brokenCalculations.count, 1, "calculation with broken source remains anchored")
+    check(brokenCalculations.first?.result.error != nil, "broken reference errors instead of showing a stale result")
+}
+
+func checkCalculationResultReferences() throws {
+    let store = try makeStore()
+    let source = store.createNote()
+    let target = store.createNote()
+    store.setBodyText(noteID: source, text: "6000 + 4000 + 3000 =")
+    var sourceNote = try require(store.note(source), "source note")
+    let sourceCalculation = try require(
+        sourceNote.calculationAnchors.first,
+        "calculation anchor"
+    )
+    checkEqual(sourceNote.calculationAnchors.count, 1, "one calculation anchor")
+    checkEqual(store.inlineCalculations(noteID: source).first?.id, sourceCalculation.id, "displayed result is anchored")
+    checkEqual(store.inlineCalculations(noteID: source).first?.result.display, "13000", "source calculation")
+
+    store.setBodyText(noteID: target, text: "合计 ")
+    var targetNote = try require(store.note(target), "target note")
+    let referenceID = try require(
+        store.insertInlineCalculationReference(
+            targetNoteID: target,
+            atViewIndex: targetNote.bodyViewLength,
+            sourceNoteID: source,
+            sourceCalculationID: sourceCalculation.id
+        ),
+        "insert calculation result reference"
+    )
+    targetNote = try require(store.note(target), "target after reference")
+    var targetReference = try require(
+        targetNote.bodyRuns.compactMap { $0.reference }.first,
+        "calculation reference run"
+    )
+    checkEqual(targetReference.id, referenceID, "reference occurrence id")
+    checkEqual(targetReference.sourceCalculationID, sourceCalculation.id, "source calculation id stored")
+    checkEqual(store.inlineValue(for: targetReference).display, "13000", "dragged calculation result value")
+    check(!store.inlineValue(for: targetReference).isBroken, "calculation reference is live")
+
+    // A note can also use a dragged calculation result as an operand of its
+    // own line-end calculation.
+    check(
+        store.updateBodyRuns(
+            noteID: target,
+            runs: targetNote.bodyRuns + [.literal(" + 1000 =")]
+        ),
+        "append arithmetic around calculation reference"
+    )
+    targetNote = try require(store.note(target), "target with calculation")
+    let targetCalculation = try require(targetNote.calculationAnchors.first, "target calculation anchor")
     checkEqual(
-        store.inlineCalculations(noteID: budgetID).count,
-        0,
-        "broken reference suppresses arithmetic instead of showing a stale result"
+        store.inlineCalculations(noteID: target).first?.result.display,
+        "14000",
+        "calculation result participates in another calculation"
+    )
+
+    // Editing the source expression keeps its calculation id; the downstream
+    // reference and the downstream calculation result both update.
+    store.setBodyText(noteID: source, text: "6500 + 4000 + 3000 =")
+    sourceNote = try require(store.note(source), "edited source")
+    checkEqual(sourceNote.calculationAnchors.first?.id, sourceCalculation.id, "calculation id survives expression edit")
+    checkEqual(store.inlineValue(for: targetReference).display, "13500", "downstream reference follows source result")
+    checkEqual(
+        store.inlineCalculations(noteID: target).first?.result.display,
+        "14500",
+        "downstream calculation recomputes"
+    )
+    checkEqual(store.inlineCalculations(noteID: target).first?.id, targetCalculation.id, "target calculation id stable")
+
+    // Putting a result into its own calculation line would be a direct
+    // self-cycle and is rejected.
+    let currentSource = try require(store.note(source), "current source")
+    let currentAnchor = try require(currentSource.calculationAnchors.first, "current calculation anchor")
+    check(
+        store.insertInlineCalculationReference(
+            targetNoteID: source,
+            atViewIndex: currentAnchor.equalsUTF16Location,
+            sourceNoteID: source,
+            sourceCalculationID: sourceCalculation.id
+        ) == nil,
+        "self insertion into own calculation line rejected"
+    )
+
+    // Persist and reopen.
+    store.saveNow()
+    let reopened = try NoteStore(storageURL: store.storageURL)
+    let reopenedTarget = try require(reopened.note(target), "reopened target")
+    targetReference = try require(
+        reopenedTarget.bodyRuns.compactMap { $0.reference }.first,
+        "reopened calculation reference"
+    )
+    checkEqual(reopened.inlineValue(for: targetReference).display, "13500", "calculation reference persists")
+    checkEqual(reopened.inlineCalculations(noteID: target).first?.result.display, "14500", "downstream calculation persists")
+    checkEqual(
+        reopened.note(source)?.calculationAnchors.first?.id,
+        sourceCalculation.id,
+        "calculation anchor persists"
+    )
+
+    // Deleting and undoing the source restores the value and downstream result.
+    reopened.deleteNote(noteID: source)
+    check(reopened.inlineValue(for: targetReference).isBroken, "deleted calculation source breaks reference")
+    check(
+        reopened.inlineCalculations(noteID: target).first?.result.error != nil,
+        "downstream calculation errors when source is deleted"
+    )
+    check(reopened.undoDelete(), "undo delete calculation source")
+    checkEqual(reopened.inlineValue(for: targetReference).display, "13500", "undo restores calculation reference")
+    checkEqual(reopened.inlineCalculations(noteID: target).first?.result.display, "14500", "undo restores downstream calculation")
+
+    // A calculation in the same note may reference an earlier line-end result.
+    // Resolving that reference must inspect only its own line, otherwise the
+    // recursive walk back into the note falsely sees the source as a cycle.
+    let chained = reopened.createNote()
+    reopened.setBodyText(noteID: chained, text: "本单 6000 + 4000 + 3000 =\n两单预算：")
+    var chainedNote = try require(reopened.note(chained), "chained note")
+    let chainedSource = try require(chainedNote.calculationAnchors.first, "chained source calculation")
+    let chainedReferenceID = try require(
+        reopened.insertInlineCalculationReference(
+            targetNoteID: chained,
+            atViewIndex: chainedNote.bodyViewLength,
+            sourceNoteID: chained,
+            sourceCalculationID: chainedSource.id
+        ),
+        "same-note result reference inserted"
+    )
+    chainedNote = try require(reopened.note(chained), "chained note after reference")
+    check(
+        reopened.updateBodyRuns(
+            noteID: chained,
+            runs: chainedNote.bodyRuns + [.literal(" × 2 =")]
+        ),
+        "same-note chained calculation appended"
+    )
+    chainedNote = try require(reopened.note(chained), "chained note after calculation")
+    checkEqual(chainedNote.calculationAnchors.count, 2, "same-note chain has two calculations")
+    let chainedReference = try require(
+        chainedNote.bodyRuns.compactMap(\.reference).first {
+            $0.id == chainedReferenceID
+        },
+        "same-note chained reference"
+    )
+    checkEqual(
+        reopened.inlineValue(for: chainedReference).display,
+        "13000",
+        "same-note result reference resolves without false cycle"
+    )
+    checkEqual(
+        reopened.inlineCalculations(noteID: chained).map(\.result.display),
+        ["13000", "26000"],
+        "same-note chained calculations evaluate in order"
+    )
+
+    // Two calculations referencing each other must surface a visible cycle.
+    let cyclic = reopened.createNote()
+    reopened.setBodyText(noteID: cyclic, text: "1 + 2 =\n3 + 4 =")
+    var cyclicNote = try require(reopened.note(cyclic), "cyclic note")
+    checkEqual(cyclicNote.calculationAnchors.count, 2, "two cyclic calculation anchors")
+    let firstCalculation = cyclicNote.calculationAnchors[0]
+    let secondCalculation = cyclicNote.calculationAnchors[1]
+    _ = try require(
+        reopened.insertInlineCalculationReference(
+            targetNoteID: cyclic,
+            atViewIndex: firstCalculation.equalsUTF16Location,
+            sourceNoteID: cyclic,
+            sourceCalculationID: secondCalculation.id
+        ),
+        "insert second calculation into first line"
+    )
+    cyclicNote = try require(reopened.note(cyclic), "cyclic note after first insertion")
+    let secondAfterInsert = try require(
+        cyclicNote.calculationAnchors.first { $0.id == secondCalculation.id },
+        "second calculation id survives insertion"
+    )
+    _ = try require(
+        reopened.insertInlineCalculationReference(
+            targetNoteID: cyclic,
+            atViewIndex: secondAfterInsert.equalsUTF16Location,
+            sourceNoteID: cyclic,
+            sourceCalculationID: firstCalculation.id
+        ),
+        "insert first calculation into second line"
+    )
+    let cyclicReference = try require(
+        reopened.note(cyclic)?.bodyRuns.compactMap { $0.reference }.first {
+            $0.sourceCalculationID == firstCalculation.id
+        },
+        "reference to cyclic calculation"
+    )
+    let cyclicValue = reopened.inlineValue(for: cyclicReference)
+    check(cyclicValue.isBroken, "cycle marked broken")
+    checkEqual(cyclicValue.display, "循环引用", "cycle visible on reference")
+    let cyclicCalculations = reopened.inlineCalculations(noteID: cyclic)
+    checkEqual(cyclicCalculations.count, 2, "cyclic calculations stay anchored")
+    check(cyclicCalculations.allSatisfy { $0.result.error != nil }, "cyclic calculations report errors")
+}
+
+func checkSchema2CalculationMigration() throws {
+    let dir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("SmartStickySchema2-\(UUID().uuidString)", isDirectory: true)
+    let url = dir.appendingPathComponent("state.json")
+    let legacy = """
+    {
+      "schemaVersion": 2,
+      "nextOrdinal": 2,
+      "notes": [{
+        "id": "33333333-3333-3333-3333-333333333333",
+        "ordinal": 1,
+        "kind": "desktop",
+        "frame": {"x": 0, "y": 0, "width": 380, "height": 300},
+        "colorIndex": 0,
+        "lines": [],
+        "createdAt": "2026-12-29T00:00:00Z",
+        "bodyRuns": [{"kind": "text", "text": "2 + 3 ="}],
+        "numberAnchors": []
+      }]
+    }
+    """
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    try Data(legacy.utf8).write(to: url)
+    let store = try NoteStore(storageURL: url)
+    checkEqual(store.state.schemaVersion, 4, "schema 2 upgraded to 4")
+    let note = try require(
+        store.note(UUID(uuidString: "33333333-3333-3333-3333-333333333333")!),
+        "schema 2 note"
+    )
+    let calculationID = try require(note.calculationAnchors.first?.id, "migrated calculation anchor")
+    checkEqual(store.inlineCalculations(noteID: note.id).first?.result.display, "5", "schema 2 calculation evaluates")
+    store.saveNow()
+    let reopened = try NoteStore(storageURL: url)
+    checkEqual(
+        reopened.note(note.id)?.calculationAnchors.first?.id,
+        calculationID,
+        "migrated calculation anchor persists"
     )
 }
 
@@ -1190,6 +1426,8 @@ suite("Inline values — same-note drag, edit and breakage") { try checkInlineRe
 suite("Inline values — cross-note, propagation, persistence and undo") { try checkInlineCrossNoteAndPersistence() }
 suite("Inline values — schema 1 migration") { try checkLegacyStateMigration() }
 suite("Inline calculations — line-ending equals") { try checkInlineCalculations() }
+suite("Inline calculations — results as live reference sources") { try checkCalculationResultReferences() }
+suite("Inline calculations — schema 2 anchor migration") { try checkSchema2CalculationMigration() }
 suite("Inline AI — formula-only safety validation") { try checkInlineAIExpressionValidator() }
 suite("Inline AI — mock translation request") { try checkAIInlineClientWithMockServer() }
 suite("AI — guided provider presets") { checkAIProviderPresets() }
@@ -1408,10 +1646,11 @@ func checkLegacyStateMigration() throws {
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     try Data(legacy.utf8).write(to: url)
     let store = try NoteStore(storageURL: url)
-    checkEqual(store.state.schemaVersion, 2, "schema upgraded")
+    checkEqual(store.state.schemaVersion, 4, "schema upgraded")
     let legacyID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
     let noteID = try require(store.note(legacyID), "legacy note").id
     let note = try require(store.note(noteID), "migrated note")
+    checkEqual(note.isPinned, false, "legacy notes start unpinned")
     checkEqual(note.plainBodyText, "销量 1200 台", "legacy expression becomes prose")
     checkEqual(note.numberAnchors.map { $0.rawText }, ["1200"], "legacy body numbers recognized")
     let anchorID = try require(note.numberAnchors.first?.id, "migrated anchor")

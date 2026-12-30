@@ -13,11 +13,18 @@ public struct InlineCalculationCandidate: Equatable, Sendable {
 }
 
 public struct InlineCalculation: Equatable, Sendable {
+    public let id: UUID
     public let equalsUTF16Location: Int
     public let expression: String
     public let result: LineResult
 
-    public init(equalsUTF16Location: Int, expression: String, result: LineResult) {
+    public init(
+        id: UUID = UUID(),
+        equalsUTF16Location: Int,
+        expression: String,
+        result: LineResult
+    ) {
+        self.id = id
         self.equalsUTF16Location = equalsUTF16Location
         self.expression = expression
         self.result = result
@@ -38,7 +45,8 @@ public enum InlineCalculationDetector {
     /// suppresses that line's calculation rather than inventing a value.
     public static func candidates(
         inRuns runs: [BodyRun],
-        referenceValue: ((InlineReference) -> String?)? = nil
+        referenceValue: ((InlineReference) -> String?)? = nil,
+        onlyEqualsUTF16Location: Int? = nil
     ) -> [InlineCalculationCandidate] {
         var text = ""
         var referencesByLocation: [Int: InlineReference] = [:]
@@ -77,7 +85,8 @@ public enum InlineCalculationDetector {
             if contentEnd > lineStart {
                 let last = nsText.character(at: contentEnd - 1)
                 let equalsLocation = contentEnd - 1
-                if last == 0x3D || last == 0xFF1D {
+                if (last == 0x3D || last == 0xFF1D),
+                   onlyEqualsUTF16Location == nil || onlyEqualsUTF16Location == equalsLocation {
                     let left = expandingReferences(
                         in: nsText,
                         range: NSRange(location: lineStart, length: equalsLocation - lineStart),
@@ -118,16 +127,24 @@ public enum InlineCalculationDetector {
         var index = start
         while index < end {
             if let reference = referencesByLocation[index] {
-                guard let raw = referenceValue?(reference),
-                      let literal = numericLiteral(from: raw) else {
-                    return nil
-                }
                 if index > cursor {
                     result += nsText.substring(
                         with: NSRange(location: cursor, length: index - cursor)
                     )
                 }
-                result += " " + literal + " "
+                if let raw = referenceValue?(reference),
+                   let literal = numericLiteral(from: raw) {
+                    result += " " + literal + " "
+                } else {
+                    // Keep the line recognized as arithmetic even while a
+                    // source is broken or cyclic. The engine then returns an
+                    // error instead of the calculation silently disappearing;
+                    // its stable anchor can survive transient breakage.
+                    // Starts with a digit so the line still looks like an
+                    // arithmetic candidate while its stable anchor is
+                    // reconciled, but cannot evaluate to a valid number.
+                    result += " 0__broken_reference__ "
+                }
                 index += 1
                 cursor = index
             } else {

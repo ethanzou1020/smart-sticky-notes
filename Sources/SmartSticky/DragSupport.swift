@@ -72,30 +72,46 @@ final class LineRefItem: NSObject, NSItemProviderWriting {
 
 /// Payload for dragging a number that was typed inside ordinary prose.
 struct InlineAnchorPayload: Equatable {
+    enum SourceKind: String, Equatable {
+        case number
+        case calculation
+    }
+
     let noteID: UUID
     let anchorID: UUID
+    let source: SourceKind
 
     static let typeIdentifier = "com.ethanzou.smartsticky.inline-number-ref"
     static let pasteboardType = NSPasteboard.PasteboardType(typeIdentifier)
     private static let prefix = "smartsticky-inline:"
 
-    init(noteID: UUID, anchorID: UUID) {
+    init(noteID: UUID, anchorID: UUID, source: SourceKind = .number) {
         self.noteID = noteID
         self.anchorID = anchorID
+        self.source = source
     }
 
     init?(token: String) {
         guard token.hasPrefix(Self.prefix) else { return nil }
         let parts = String(token.dropFirst(Self.prefix.count))
-            .split(separator: ":", maxSplits: 1)
+            .split(separator: ":", omittingEmptySubsequences: false)
             .map(String.init)
+        if parts.count == 3,
+           let kind = SourceKind(rawValue: parts[0]),
+           let noteID = UUID(uuidString: parts[1]),
+           let anchorID = UUID(uuidString: parts[2]) {
+            self.noteID = noteID
+            self.anchorID = anchorID
+            self.source = kind
+            return
+        }
+        // Backward-compatible v0.2.0 token: no explicit kind means a prose number.
         guard parts.count == 2,
               let noteID = UUID(uuidString: parts[0]),
-              let anchorID = UUID(uuidString: parts[1]) else {
-            return nil
-        }
+              let anchorID = UUID(uuidString: parts[1]) else { return nil }
         self.noteID = noteID
         self.anchorID = anchorID
+        self.source = .number
     }
 
     init?(pasteboard: NSPasteboard) {
@@ -104,7 +120,7 @@ struct InlineAnchorPayload: Equatable {
     }
 
     var token: String {
-        "\(Self.prefix)\(noteID.uuidString):\(anchorID.uuidString)"
+        "\(Self.prefix)\(source.rawValue):\(noteID.uuidString):\(anchorID.uuidString)"
     }
 }
 

@@ -170,56 +170,70 @@ final class InlineNoteTextView: NSTextView {
     }
 
     private func drawInlineCalculations(in dirtyRect: NSRect) {
-        guard !inlineCalculations.isEmpty,
-              let layoutManager,
-              let textContainer,
-              let storage = textStorage else { return }
-        let textLength = storage.length
+        guard !inlineCalculations.isEmpty else { return }
         for calculation in inlineCalculations {
-            guard calculation.equalsUTF16Location >= 0,
-                  calculation.equalsUTF16Location < textLength else { continue }
-            let characterRange = NSRange(location: calculation.equalsUTF16Location, length: 1)
-            let glyphRange = layoutManager.glyphRange(
-                forCharacterRange: characterRange,
-                actualCharacterRange: nil
-            )
-            guard glyphRange.length > 0 else { continue }
-            var equalsRect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
-            guard !equalsRect.isEmpty else { continue }
-            equalsRect.origin.x += textContainerOrigin.x
-            equalsRect.origin.y += textContainerOrigin.y
-            let isValid = calculation.result.error == nil && calculation.result.isUsableValue
-            let display = isValid ? calculation.result.display : "算式有误"
-            let attributes: [NSAttributedString.Key: Any] = [
-                .font: isValid
-                    ? NSFont.monospacedDigitSystemFont(ofSize: 16, weight: .semibold)
-                    : NSFont.systemFont(ofSize: 11.5, weight: .medium),
-                .foregroundColor: isValid ? InlineNoteAppearance.ink : InlineNoteAppearance.errorInk
-            ]
-            let string = NSAttributedString(string: display, attributes: attributes)
-            let textSize = string.size()
-            let origin = NSPoint(
-                x: equalsRect.maxX + 10,
-                y: equalsRect.midY - textSize.height / 2
-            )
-            let pillRect = NSRect(
-                x: origin.x - 6,
-                y: origin.y - 3,
-                width: textSize.width + 12,
-                height: textSize.height + 6
-            )
+            guard let appearance = calculationAppearance(for: calculation) else { continue }
+            let pillRect = appearance.pillRect
             guard pillRect.intersects(dirtyRect) else { continue }
             NSGraphicsContext.saveGraphicsState()
             NSBezierPath(rect: bounds).addClip()
-            NSColor.white.withAlphaComponent(isValid ? 0.58 : 0.34).setFill()
+            NSColor.white.withAlphaComponent(appearance.isValid ? 0.58 : 0.34).setFill()
             let path = NSBezierPath(roundedRect: pillRect, xRadius: 6, yRadius: 6)
             path.fill()
-            (isValid ? InlineNoteAppearance.ink.withAlphaComponent(0.12)
+            (appearance.isValid ? InlineNoteAppearance.ink.withAlphaComponent(0.12)
                 : InlineNoteAppearance.errorInk.withAlphaComponent(0.24)).setStroke()
             path.lineWidth = 0.8
             path.stroke()
-            string.draw(at: origin)
+            appearance.string.draw(at: appearance.textOrigin)
             NSGraphicsContext.restoreGraphicsState()
+        }
+    }
+
+    private func calculationAppearance(
+        for calculation: InlineCalculation
+    ) -> (string: NSAttributedString, pillRect: NSRect, textOrigin: NSPoint, isValid: Bool)? {
+        guard let layoutManager, let textContainer, let storage = textStorage,
+              calculation.equalsUTF16Location >= 0,
+              calculation.equalsUTF16Location < storage.length else { return nil }
+        let characterRange = NSRange(location: calculation.equalsUTF16Location, length: 1)
+        let glyphRange = layoutManager.glyphRange(
+            forCharacterRange: characterRange,
+            actualCharacterRange: nil
+        )
+        guard glyphRange.length > 0 else { return nil }
+        var equalsRect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
+        guard !equalsRect.isEmpty else { return nil }
+        equalsRect.origin.x += textContainerOrigin.x
+        equalsRect.origin.y += textContainerOrigin.y
+        let isValid = calculation.result.error == nil && calculation.result.isUsableValue
+        let display = isValid ? calculation.result.display : "算式有误"
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: isValid
+                ? NSFont.monospacedDigitSystemFont(ofSize: 16, weight: .semibold)
+                : NSFont.systemFont(ofSize: 11.5, weight: .medium),
+            .foregroundColor: isValid ? InlineNoteAppearance.ink : InlineNoteAppearance.errorInk
+        ]
+        let string = NSAttributedString(string: display, attributes: attributes)
+        let textSize = string.size()
+        let origin = NSPoint(
+            x: equalsRect.maxX + 10,
+            y: equalsRect.midY - textSize.height / 2
+        )
+        let pillRect = NSRect(
+            x: origin.x - 6,
+            y: origin.y - 3,
+            width: textSize.width + 12,
+            height: textSize.height + 6
+        )
+        return (string, pillRect, origin, isValid)
+    }
+
+    private func draggableCalculation(at event: NSEvent) -> InlineCalculation? {
+        let point = convert(event.locationInWindow, from: nil)
+        return inlineCalculations.first { calculation in
+            guard calculation.result.error == nil, calculation.result.isUsableValue,
+                  let appearance = calculationAppearance(for: calculation) else { return false }
+            return appearance.pillRect.contains(point)
         }
     }
 
@@ -252,6 +266,30 @@ final class InlineNoteTextView: NSTextView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 1, let calculation = draggableCalculation(at: event) {
+            window?.makeFirstResponder(self)
+            if let storage = textStorage {
+                let afterEquals = min(calculation.equalsUTF16Location + 1, storage.length)
+                setSelectedRange(NSRange(location: afterEquals, length: 0))
+            }
+            let startPoint = convert(event.locationInWindow, from: nil)
+            while let next = window?.nextEvent(
+                matching: [.leftMouseDragged, .leftMouseUp],
+                until: .distantFuture,
+                inMode: .eventTracking,
+                dequeue: true
+            ) {
+                if next.type == .leftMouseUp {
+                    return
+                }
+                let point = convert(next.locationInWindow, from: nil)
+                if hypot(point.x - startPoint.x, point.y - startPoint.y) >= 4 {
+                    beginCalculationDrag(calculation: calculation, event: next, at: point)
+                    return
+                }
+            }
+            return
+        }
         guard event.clickCount == 1, let status = numberStatus(at: event) else {
             super.mouseDown(with: event)
             return
@@ -279,10 +317,38 @@ final class InlineNoteTextView: NSTextView {
     private func beginNumberDrag(anchor: NumberAnchor, event: NSEvent, at point: NSPoint) {
         guard let noteID else { return }
         let payload = InlineAnchorPayload(noteID: noteID, anchorID: anchor.id)
+        beginValueDrag(payload: payload, display: anchor.rawText, event: event, at: point)
+    }
+
+    private func beginCalculationDrag(
+        calculation: InlineCalculation,
+        event: NSEvent,
+        at point: NSPoint
+    ) {
+        guard let noteID else { return }
+        let payload = InlineAnchorPayload(
+            noteID: noteID,
+            anchorID: calculation.id,
+            source: .calculation
+        )
+        beginValueDrag(
+            payload: payload,
+            display: calculation.result.display,
+            event: event,
+            at: point
+        )
+    }
+
+    private func beginValueDrag(
+        payload: InlineAnchorPayload,
+        display: String,
+        event: NSEvent,
+        at point: NSPoint
+    ) {
         let item = NSDraggingItem(
             pasteboardWriter: InlineAnchorPasteboardWriter(payload: payload)
         )
-        let image = InlineNoteAppearance.dragImage(display: anchor.rawText)
+        let image = InlineNoteAppearance.dragImage(display: display)
         let frame = NSRect(
             x: point.x - image.size.width / 2,
             y: point.y - image.size.height / 2,
@@ -408,12 +474,24 @@ struct NoteTextView: NSViewRepresentable {
             }
             textView.onInsertInlineReference = { [weak self, weak textView] payload, index in
                 guard let self, let textView else { return false }
-                guard let referenceID = self.store.insertInlineReference(
-                    targetNoteID: self.noteID,
-                    atViewIndex: index,
-                    sourceNoteID: payload.noteID,
-                    sourceAnchorID: payload.anchorID
-                ) else {
+                let referenceID: UUID?
+                switch payload.source {
+                case .number:
+                    referenceID = self.store.insertInlineReference(
+                        targetNoteID: self.noteID,
+                        atViewIndex: index,
+                        sourceNoteID: payload.noteID,
+                        sourceAnchorID: payload.anchorID
+                    )
+                case .calculation:
+                    referenceID = self.store.insertInlineCalculationReference(
+                        targetNoteID: self.noteID,
+                        atViewIndex: index,
+                        sourceNoteID: payload.noteID,
+                        sourceCalculationID: payload.anchorID
+                    )
+                }
+                guard let referenceID else {
                     return false
                 }
                 self.pendingSelectionAfterReference = referenceID

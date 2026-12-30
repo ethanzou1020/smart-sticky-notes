@@ -61,15 +61,21 @@ public struct InlineReference: Codable, Equatable, Identifiable, Sendable {
     public var id: UUID
     public var sourceNoteID: UUID
     public var sourceAnchorID: UUID
+    /// Non-nil when the referred value is a line-end `=` calculation result
+    /// rather than a plain numeric token in prose. `sourceAnchorID` then
+    /// carries the same UUID for backward-compatible routing.
+    public var sourceCalculationID: UUID?
 
     public init(
         id: UUID = UUID(),
         sourceNoteID: UUID,
-        sourceAnchorID: UUID
+        sourceAnchorID: UUID,
+        sourceCalculationID: UUID? = nil
     ) {
         self.id = id
         self.sourceNoteID = sourceNoteID
         self.sourceAnchorID = sourceAnchorID
+        self.sourceCalculationID = sourceCalculationID
     }
 }
 
@@ -120,6 +126,19 @@ public struct NumberAnchor: Codable, Equatable, Identifiable, Sendable {
         self.rawText = rawText
         self.utf16Location = utf16Location
         self.utf16Length = utf16Length
+    }
+}
+
+/// Stable identity for a line-end calculation result. While the line still
+/// ends with `=` at the reconciled location, references to its computed
+/// result keep following expression/reference changes.
+public struct InlineCalculationAnchor: Codable, Equatable, Identifiable, Sendable {
+    public var id: UUID
+    public var equalsUTF16Location: Int
+
+    public init(id: UUID = UUID(), equalsUTF16Location: Int) {
+        self.id = id
+        self.equalsUTF16Location = equalsUTF16Location
     }
 }
 
@@ -177,6 +196,8 @@ public struct StickyNote: Codable, Identifiable, Equatable, Sendable {
     public var createdAt: Date
     public var bodyRuns: [BodyRun]
     public var numberAnchors: [NumberAnchor]
+    public var calculationAnchors: [InlineCalculationAnchor]
+    public var isPinned: Bool
 
     public var displayName: String { "便签 \(ordinal)" }
 
@@ -190,7 +211,9 @@ public struct StickyNote: Codable, Identifiable, Equatable, Sendable {
         excel: ExcelBinding? = nil,
         createdAt: Date = Date(),
         bodyRuns: [BodyRun] = [],
-        numberAnchors: [NumberAnchor] = []
+        numberAnchors: [NumberAnchor] = [],
+        calculationAnchors: [InlineCalculationAnchor] = [],
+        isPinned: Bool = false
     ) {
         self.id = id
         self.ordinal = ordinal
@@ -202,11 +225,13 @@ public struct StickyNote: Codable, Identifiable, Equatable, Sendable {
         self.createdAt = createdAt
         self.bodyRuns = bodyRuns
         self.numberAnchors = numberAnchors
+        self.calculationAnchors = calculationAnchors
+        self.isPinned = isPinned
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, ordinal, kind, frame, colorIndex, lines, excel, createdAt
-        case bodyRuns, numberAnchors
+        case bodyRuns, numberAnchors, calculationAnchors, isPinned
     }
 
     /// Schema 1 notes predate free-form bodies; missing fields are defaulted
@@ -223,6 +248,8 @@ public struct StickyNote: Codable, Identifiable, Equatable, Sendable {
         createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
         bodyRuns = try container.decodeIfPresent([BodyRun].self, forKey: .bodyRuns) ?? []
         numberAnchors = try container.decodeIfPresent([NumberAnchor].self, forKey: .numberAnchors) ?? []
+        calculationAnchors = try container.decodeIfPresent([InlineCalculationAnchor].self, forKey: .calculationAnchors) ?? []
+        isPinned = try container.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
     }
 }
 
@@ -245,7 +272,7 @@ public struct StickyState: Codable, Sendable {
     public var deletedUndo: DeletedEntry?
 
     public init(
-        schemaVersion: Int = 2,
+        schemaVersion: Int = 4,
         nextOrdinal: Int = 1,
         notes: [StickyNote] = [],
         deletedUndo: DeletedEntry? = nil

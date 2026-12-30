@@ -1,7 +1,7 @@
 # 智能便纸签 · 技术架构（0.2）
 
 日期：2026-12-30  
-版本：0.2.3（自由纸面 + 句内数字引用 + 行尾计算 / @AI 双模式）
+版本：0.2.4（自由纸面 + 数字/计算结果活引用 + 行尾计算 / @AI 双模式 + 按张置顶）
 
 ## 1. 0.2 的架构变化
 
@@ -23,14 +23,14 @@
 | API Key | macOS Keychain（Security.framework） | 仅显式保存/发出 AI 请求时读取 secret；设置页只查属性是否存在 |
 | 数学引擎（可选） | mathjs 15.3 浏览器 bundle + JavaScriptCore | 表达式、单位、日期、Excel 聚合；不开放任意 JS 桥 |
 | Excel | CoreXLSX 只读；AppleScript 实时 | 旧能力保留；只读不写回 |
-| AI | OpenAI 兼容 Chat Completions（URLSession） | 只生成公式计划；本地校验与预览 |
+| AI | OpenAI 兼容 Chat Completions（URLSession） | 计算题只生成公式计划；开放题返回短文本；本地校验与预览 |
 
 ## 3. 源文件地图
 
 ```text
 Sources/
   SmartStickyCore/
-    Models.swift                 # StickyNote / BodyRun / InlineReference / NumberAnchor / 旧 CalcLine
+    Models.swift                 # StickyNote / BodyRun / InlineReference / NumberAnchor / InlineCalculationAnchor / 旧 CalcLine
     InlineReferences.swift       # 数字扫描、正文视图串与 UTF-16 长度
     InlineCalculations.swift     # 行尾算式识别、代入活引用、@AI 输出安全校验
     NoteStore.swift              # CRUD、锚点调和、插入活引用、持久化、公式重算（旧）
@@ -40,7 +40,7 @@ Sources/
     TableData.swift, ExcelFileReader.swift, ExcelLiveReader.swift
   SmartSticky/
     AppDelegate.swift            # 菜单栏、窗口、快捷键、迁移、AI/Settings
-    NoteWindowController.swift   # NSPanel 配置和 frame 持久化
+    NoteWindowController.swift   # NSPanel 层级、按张置顶订阅、最小尺寸、frame 持久化
     NoteTextView.swift           # InlineNoteTextView（拖源/放点）、Coordinator、富文本渲染
     DragSupport.swift            # 旧 LineRefItem + 新 InlineAnchorPayload/PasteboardWriter
     SnapshotMode.swift           # --snapshot 离屏样张
@@ -48,7 +48,7 @@ Sources/
     Views/NoteView.swift         # 纸面主视图；header / Excel 源栏 / 正文 / 轻 footer / 可选计算抽屉
     Views/LineRowView.swift      # 旧公式行，仅在可选抽屉显示
     Views/SettingsView.swift     # 引导式 AI 配置
-  SmartStickyChecks/main.swift   # 32 套件 282 项（无 XCTest 环境）
+  SmartStickyChecks/main.swift   # 34 套件 321 项（无 XCTest 环境）
 ```
 
 ## 4. 数据模型
@@ -60,6 +60,8 @@ struct StickyNote {
   var excel: ExcelBinding?
   var bodyRuns: [BodyRun]        // 0.2 主正文
   var numberAnchors: [NumberAnchor]
+  var calculationAnchors: [InlineCalculationAnchor]
+  var isPinned: Bool             // 0.2.4 默认 false
 }
 
 struct BodyRun {
@@ -69,12 +71,17 @@ struct BodyRun {
   var reference: InlineReference? // reference run；在 NSTextView 中占一个 U+FFFC
 }
 
-struct InlineReference { var id, sourceNoteID, sourceAnchorID: UUID }
+struct InlineReference {
+  var id, sourceNoteID, sourceAnchorID: UUID
+  var sourceCalculationID: UUID? // 非 nil：来源是行尾结果，不是普通数字
+}
 struct NumberAnchor { var id: UUID; var rawText: String; var utf16Location, utf16Length: Int }
+struct InlineCalculationAnchor { var id: UUID; var equalsUTF16Location: Int }
 ```
 
-- `schemaVersion` 当前为 2；`StickyNote.init(from:)` 对缺失的新字段默认 `[]`，使 schema 1 可读。
+- `schemaVersion` 当前为 4。`StickyNote.init(from:)` 对缺失的 `bodyRuns`/两个锚点数组默认 `[]`、`isPinned` 默认 `false`，使 schema 1–3 可读；`InlineReference.sourceCalculationID` 缺失时为 `nil`。
 - 旧便签加载时：如果没有 `bodyRuns` 但有非空 `lines`，把非空表达式逐行拼为正文；旧 `lines` 不删除，仍可在可选抽屉看到。
+- 加载时用编辑映射补全数字锚点与行尾计算锚点；schema < 4 的已有行尾 `=` 行获得稳定的 `InlineCalculationAnchor` UUID。旧便签默认不置顶。
 - `state.json` 权限 0600、目录 0700；保存前 0.35 秒去抖，退出强制保存。状态是明文 JSON，不含 Key。
 
 ## 5. 锚点调和与实时引用
@@ -104,10 +111,12 @@ struct NumberAnchor { var id: UUID; var rawText: String; var utf16Location, utf1
 
 ### 5.4 拖拽源与目标
 
-- 源是 `InlineNoteTextView`：鼠标按在数字锚点范围并移动超过阈值后，启动原生 `NSDraggingSession`，载荷为自定义 pasteboard UTI `com.ethanzou.smartsticky.inline-number-ref`，token 含来源 noteID 与 anchorID。拖拽预览是数字图。
-- 单击数字只是放光标，双击沿用 NSTextView 选词，因此数字仍可编辑/选择。
-- 目标也是 `InlineNoteTextView`：注册该 UTI，`performDragOperation` 把 `draggingLocation` 映射成 `characterIndexForInsertion`，调用 `store.insertInlineReference(targetNoteID, atViewIndex, ...)`。
-- 同张拖放真实通过；跨窗口手势在 Computer Use 中仍被系统级目标窗口限制挡住，见验收文档。目标处理和 store 语义与同张相同，并有跨便签检查。
+- 源是 `InlineNoteTextView`：鼠标按在带底纹的数字锚点，或按在有效的行尾结果小签 `pillRect` 内，移动超过阈值后启动原生 `NSDraggingSession`。载荷仍是自定义 pasteboard UTI `com.ethanzou.smartsticky.inline-number-ref`；0.2.4 起 token 为 `smartsticky-inline:<number|calculation>:<noteID>:<anchorID>`，旧的两段数字 token 仍可解析。拖拽预览是数字文本图。
+- 单击数字仍只是放光标，双击沿用 NSTextView 选词，因此数字仍可编辑/选择。结果小签是绘制在 `=` 右侧的非文本 overlay，不占字符、不可选字，但有自己的 hit-test 与拖拽手势。
+- 已拖到正文里的带边框引用是 `NSTextAttachment`，当前作为显示值/算式操作数，并不是新的拖拽源；可作为新拖拽源的是普通数字与有效的行尾结果小签。
+- 目标也是 `InlineNoteTextView`：注册该 UTI，`performDragOperation` 把 `draggingLocation` 映射成 `characterIndexForInsertion`。`payload.source == .number` 调 `store.insertInlineReference`；`.calculation` 调 `store.insertInlineCalculationReference`，并在 `InlineReference.sourceCalculationID` 保存来源算式 UUID。后者拒绝把结果拖进生成它的同一行算式。
+- 被插入的结果引用不是快照：`inlineValue` 递归追踪 `sourceCalculationID` 并带 visit 集合；来源算式变化时值随之改变，错误/失效给出“算式有误”/“已失效”，成环给出“循环引用”。删除来源便签后的撤销会恢复同一计算锚点与下游引用。
+- 0.2.4 实机验证同张结果小签拖拽与来源修改传播；跨两张独立窗口的鼠标手势仍受自动化操作工具的目标窗口限制，见验收文档。跨便签存储、插入、传播与循环检查均有自动检查覆盖，两种拖拽源共用同一个接收与序列化路径。
 
 ## 6. AI 配置的安全与引导
 
@@ -119,14 +128,15 @@ struct NumberAnchor { var id: UUID; var rawText: String; var utf16Location, utf1
 - `endpointURL` 直接拒绝网页聊天主机（chat.deepseek.com、chatgpt.com、chat.openai.com、claude.ai、gemini.google.com），避免把聊天网页误当 API。
 - Keychain 访问控制绑定代码签名；本版本每次重编译 ad-hoc 签名变化，首次读取真实 Key 时 macOS 可能弹出授权，用户允许即可。设置页不触发解密。
 
-## 7. 行尾自动计算与句内 @AI（0.2.3 双模式）
+## 7. 行尾自动计算与句内 @AI（0.2.4）
 
 ### 7.1 行尾 `=`
 
 - `InlineCalculationDetector` 扫描 `bodyRuns` 的视图文本（引用仍占一个 UTF-16 单位）。每行去尾空白后若最后字符为 `=`/`＝`，则取等号左侧；从首个 ASCII 数字开始的尾部被视为候选算式。要求至少有一个数字，并含 `+ - * / ^ %`、函数括号或 ` to `，因此编号 `A1200 =` 不会误触发。
-- 引用值代入：检测器建立 `view UTF-16 location → InlineReference` 映射；等号左侧每个 `U+FFFC` 通过 `NoteStore.inlineValue` 解析成当前显示值，再转换为数值字面量（去千分位、百分数除100、万/亿展开）。若引用失效/非数值，则该行不参与计算，不伪造旧结果。普通数字则机械去除数字间逗号并统一全角运算符。
-- `NoteStore.inlineCalculations` 把每个候选的规范化算式交给 `FormulaEngine`（临时单行 engine input）求值；这是运行时派生数据，不写回正文、不进入状态 JSON。
-- `InlineNoteTextView.draw(_:)` 在文字绘制之后，按 `=` 字符的 glyph bounding rect 在右侧画圆角结果签（成功为等宽数字字重，失败为红色“算式有误”）。它不占字符、不改变光标索引、不会成为拖拽源；算式或来源改变时经 store 发布/本地编辑后的 `refreshInlineCalculations` 立即重绘。结果可能在窄宽度换行后显示在等号所在行尾部。
+- 引用值代入：检测器建立 `view UTF-16 location → InlineReference` 映射；等号左侧每个 `U+FFFC` 通过 `NoteStore.inlineValue` 递归解析成当前显示值，再转换为数值字面量（去千分位、百分数除100、万/亿展开）。若引用失效、来源算式错误或成环，则该行仍保留候选与锚点，但代入不可求值占位，由本地引擎报错，界面显示“算式有误”而不是静默消失或伪造旧结果；来源恢复后同一锚点继续可算。普通数字则机械去除数字间逗号并统一全角运算符。
+- `NoteStore.inlineCalculations` 为每个候选附上 `InlineCalculation.id`（来自 `calculationAnchors`），把规范化算式交给 `FormulaEngine`（临时单行 engine input）求值。数值本身是运行时派生数据，不写回正文、不进入状态 JSON；稳定 ID 与 `=` 的位置随锚点持久化。
+- `InlineNoteTextView.draw(_:)` 在文字绘制之后，按 `=` 字符的 glyph bounding rect 在右侧画圆角结果签（成功为等宽数字字重，失败为红色“算式有误”）。它不占字符、不改变光标索引；0.2.4 起有效结果小签可按住拖动，载荷 `source: .calculation` 与结果 ID，拖到别处后成为 `InlineReference.sourceCalculationID` 引用。算式或来源改变时经 store 发布/本地编辑后的 `refreshInlineCalculations` 立即重绘。结果可能在窄宽度换行后显示在等号所在行尾部。
+- `updateBodyRuns` 与加载迁移同时调和数字锚点和行尾计算锚点：用同一 `TextEditMap` 投影旧 `=` 位置，新文档中仍为行尾算式的候选复用旧 UUID，否则移除；新建的算式获新 UUID。这样修改算式中的数字、在其前后插入文本不会把“结果身份”变成另一行，下游引用继续跟随。删除来源后，失效引用仍留住 `sourceCalculationID`；撤销恢复原便签与锚点即恢复引用。
 
 ### 7.2 `@AI` / `#AI`
 
@@ -137,7 +147,15 @@ struct NumberAnchor { var id: UUID; var rawText: String; var utf16Location, utf1
 - 本地替换前再次确认原命令行未被用户改动（NSRange 文本相等）。formula 分支通过 `shouldChangeText` + `textStorage.replaceCharacters` + `didChangeText` 把整行换为 “规范化算式 + =”，光标放末尾，derived 计算 overlay 自动显示本地结果；answer 分支保留原问题并在下一行写入“AI：回答”，同样可编辑。Cancel/错误/返回时行已变化均保留原句或显示错误提示，不写入部分结果。
 - 安全与隐私：仅用户按回车发起；不自动轮询，不后台重试；错误信息显示在便签底部，Key 不进日志/状态。
 
-## 8. 旧公式/Excel 引擎（继承 0.1）
+## 8. 窗口层级与按张置顶（0.2.4）
+
+- 早期原型的 `NSPanel` 默认 `level = .floating`。0.2.4 改为默认 `level = .normal`，保留 `hidesOnDeactivate = false` 与跨 Space 的 collection behavior：便签仍在桌面上，但其他应用的普通窗口可以正常盖住它。
+- `StickyNote.isPinned` 是每张便签持久化的字段，默认 `false`。`NoteWindowController` 创建时订阅 `store.$state` 中本张便签的 `isPinned` 并 `removeDuplicates()`，将 `panel.level` 在 `.floating` 与 `.normal` 之间切换。初始已钉住的便签也会收到当前值并浮起。
+- 运行时只改 `panel.level`，不再改 `panel.isFloatingPanel`；后者在 SwiftUI 窗口布局更新时曾被观察到把 `minSize` 重置到 108×106。最小尺寸同时由 `panel.minSize` 和 `windowWillResize(_:to:)` delegate 钳制为至少 320×180。
+- `NoteView` 标题栏右侧的图钉按钮调用 `store.setPinned`：未置顶是空心图钉，置顶为蓝色实心图钉；help/accessibility label 分别表示“钉在最前：只固定这张便签”与“取消置顶：回到普通窗口层”。它只影响这一张便签。
+- 运行期自检覆盖默认 `.normal`、钉住后 `.floating`、取消后 `.normal` 与 resize 最小尺寸；数据检查覆盖置顶持久化、取消置顶和旧数据默认不置顶。`CGWindowListCopyWindowInfo` 实机核对：钉住窗口层为 3，取消后为 0。
+
+## 9. 旧公式/Excel 引擎（继承 0.1）
 
 - `CalcLine.expression` 支持 mathjs、单位（`65 kg to lb`）、日期、`$n` 旧值引用、Excel `@列` 聚合；`FormulaEngine` 用 JSC 调自研 `engine.js`，屏蔽任意 JS 能力。
 - `$n` 仍按旧行节点图求值、检测环/失效/休眠；与 0.2 正文内联引用是独立机制，不在 UI 默认出现。
@@ -145,10 +163,10 @@ struct NumberAnchor { var id: UUID; var rawText: String; var utf16Location, utf1
 - AI 入口在公式行：只生成并校验单行公式，预览采用后写回旧 CalcLine；请求不落盘。
 - 自动检查仍完整覆盖这些回归面。
 
-## 9. 构建、自检与交付
+## 10. 构建、自检与交付
 
 - 环境：macOS 26.3 arm64、Swift 6.3.3、Command Line Tools，无 XCTest；测试是可执行的 `SmartStickyChecks`。
-- `./scripts/check.sh` 32/32、282/282；`--self-test` 23 项；`--snapshot` 更新三张图片（桌面/Excel/真实设置）。
-- `./scripts/build_app.sh` 生成 ad-hoc 签名 `.app`；已验证安装到应用程序目录的副本（0.2.3 build 5）通过 `codesign --verify --deep --strict`。
+- `./scripts/check.sh` 34/34、321/321；`--self-test` 25 项；`--snapshot` 更新桌面、Excel、结果引用三张离屏样张（AI 设置图保留既有真机截图）。
+- `./scripts/build_app.sh` 生成 ad-hoc 签名 `.app`；0.2.4 (build 6) 安装到应用程序目录的副本通过 `codesign --verify --deep --strict`。
 - 资源不通过 SwiftPM `Bundle.module`，打包脚本把 mathjs/engine/licenses 放入 `Contents/Resources`，避免破坏签名。
 - 运行时故障经验：NSTextView 必须显式构造 TextKit 三件套；SwiftUI 离屏缓存若只看到占位/空白要检查 textStorage 是否非 nil。当前 snapshot 实际渲染正文与引用，用于回归视觉。

@@ -184,6 +184,7 @@ public final class NoteStore: ObservableObject {
         guard normalized != note.bodyRuns else { return false }
         let previousText = note.bodyViewText
         let previousAnchors = note.numberAnchors
+        let previousCalculations = note.calculationAnchors
         note.bodyRuns = normalized
         let newText = note.bodyViewText
         let tokens = InlineNumberScanner.scan(runs: normalized)
@@ -192,6 +193,12 @@ public final class NoteStore: ObservableObject {
             newViewText: newText,
             previousAnchors: previousAnchors,
             tokens: tokens
+        )
+        note.calculationAnchors = Self.reconcileCalculationAnchors(
+            previousViewText: previousText,
+            newViewText: newText,
+            previousAnchors: previousCalculations,
+            candidates: InlineCalculationDetector.candidates(inRuns: normalized)
         )
         state.notes[noteIndex] = note
         commit(recalculate: false)
@@ -212,12 +219,11 @@ public final class NoteStore: ObservableObject {
         sourceNoteID: UUID,
         sourceAnchorID: UUID
     ) -> UUID? {
-        guard let targetIndex = index(of: targetNoteID),
+        guard let target = note(targetNoteID),
               let sourceNote = note(sourceNoteID),
               sourceNote.numberAnchors.contains(where: { $0.id == sourceAnchorID }) else {
             return nil
         }
-        var target = state.notes[targetIndex]
         guard viewIndex >= 0, viewIndex <= target.bodyViewLength else { return nil }
         if targetNoteID == sourceNoteID,
            let anchor = target.numberAnchors.first(where: { $0.id == sourceAnchorID }),
@@ -229,6 +235,60 @@ public final class NoteStore: ObservableObject {
             sourceNoteID: sourceNoteID,
             sourceAnchorID: sourceAnchorID
         )
+        return insertReferenceRun(targetNoteID: targetNoteID, atViewIndex: viewIndex, reference: reference)
+    }
+
+    /// Inserts a live reference to a line-end calculation result. The result
+    /// must be a valid calculation anchor; dragging a result into its own
+    /// calculation line is rejected (a direct self-dependency).
+    @discardableResult
+    public func insertInlineCalculationReference(
+        targetNoteID: UUID,
+        atViewIndex viewIndex: Int,
+        sourceNoteID: UUID,
+        sourceCalculationID: UUID
+    ) -> UUID? {
+        guard let target = note(targetNoteID),
+              let source = note(sourceNoteID),
+              let calculation = source.calculationAnchors.first(where: { $0.id == sourceCalculationID }) else {
+            return nil
+        }
+        guard viewIndex >= 0, viewIndex <= target.bodyViewLength else { return nil }
+        if targetNoteID == sourceNoteID {
+            let nsText = source.bodyViewText as NSString
+            guard calculation.equalsUTF16Location >= 0,
+                  calculation.equalsUTF16Location < nsText.length else { return nil }
+            let rawLineRange = nsText.lineRange(
+                for: NSRange(location: calculation.equalsUTF16Location, length: 1)
+            )
+            var lineEnd = NSMaxRange(rawLineRange)
+            if lineEnd > rawLineRange.location, nsText.character(at: lineEnd - 1) == 0x0A {
+                lineEnd -= 1
+            }
+            if lineEnd > rawLineRange.location, nsText.character(at: lineEnd - 1) == 0x0D {
+                lineEnd -= 1
+            }
+            if viewIndex >= rawLineRange.location, viewIndex <= lineEnd {
+                return nil
+            }
+        }
+        let reference = InlineReference(
+            sourceNoteID: sourceNoteID,
+            sourceAnchorID: sourceCalculationID,
+            sourceCalculationID: sourceCalculationID
+        )
+        return insertReferenceRun(targetNoteID: targetNoteID, atViewIndex: viewIndex, reference: reference)
+    }
+
+    @discardableResult
+    private func insertReferenceRun(
+        targetNoteID: UUID,
+        atViewIndex viewIndex: Int,
+        reference: InlineReference
+    ) -> UUID? {
+        guard let targetIndex = index(of: targetNoteID) else { return nil }
+        var target = state.notes[targetIndex]
+        guard viewIndex >= 0, viewIndex <= target.bodyViewLength else { return nil }
         guard let newRuns = Self.insertingReference(
             into: target.bodyRuns,
             atViewIndex: viewIndex,
@@ -238,6 +298,7 @@ public final class NoteStore: ObservableObject {
         }
         let previousText = target.bodyViewText
         let previousAnchors = target.numberAnchors
+        let previousCalculations = target.calculationAnchors
         target.bodyRuns = newRuns
         let newText = target.bodyViewText
         target.numberAnchors = Self.reconcileAnchors(
@@ -245,6 +306,12 @@ public final class NoteStore: ObservableObject {
             newViewText: newText,
             previousAnchors: previousAnchors,
             tokens: InlineNumberScanner.scan(runs: newRuns)
+        )
+        target.calculationAnchors = Self.reconcileCalculationAnchors(
+            previousViewText: previousText,
+            newViewText: newText,
+            previousAnchors: previousCalculations,
+            candidates: InlineCalculationDetector.candidates(inRuns: newRuns)
         )
         state.notes[targetIndex] = target
         commit(recalculate: false)
@@ -254,7 +321,14 @@ public final class NoteStore: ObservableObject {
     /// Resolves a reference to its current source text. A deleted source note
     /// or deleted/rewritten numeric token yields a visible broken state.
     public func inlineValue(for reference: InlineReference) -> InlineValue {
-        inlineValue(sourceNoteID: reference.sourceNoteID, sourceAnchorID: reference.sourceAnchorID)
+        if let calculationID = reference.sourceCalculationID {
+            return inlineCalculationValue(
+                sourceNoteID: reference.sourceNoteID,
+                sourceCalculationID: calculationID,
+                visiting: CalculationVisitState()
+            )
+        }
+        return inlineValue(sourceNoteID: reference.sourceNoteID, sourceAnchorID: reference.sourceAnchorID)
     }
 
     public func inlineValue(sourceNoteID: UUID, sourceAnchorID: UUID) -> InlineValue {
@@ -279,20 +353,113 @@ public final class NoteStore: ObservableObject {
     /// derived for the editor overlay and are never persisted.
     public func inlineCalculations(noteID: UUID) -> [InlineCalculation] {
         guard let note = note(noteID) else { return [] }
-        let candidates = InlineCalculationDetector.candidates(
-            inRuns: note.bodyRuns,
-            referenceValue: { reference in
-                let value = self.inlineValue(for: reference)
-                return value.isBroken ? nil : value.display
+        let shapes = InlineCalculationDetector.candidates(inRuns: note.bodyRuns)
+        return shapes.map { shape in
+            let anchor = note.calculationAnchors.first {
+                $0.equalsUTF16Location == shape.equalsUTF16Location
             }
-        )
-        return candidates.map { candidate in
-            InlineCalculation(
-                equalsUTF16Location: candidate.equalsUTF16Location,
-                expression: candidate.expression,
-                result: evaluateInlineExpression(candidate.normalizedExpression)
+            let visiting = CalculationVisitState()
+            if let anchor {
+                visiting.keys.insert(
+                    CalculationVisitKey(noteID: note.id, calculationID: anchor.id)
+                )
+            }
+            let candidates = InlineCalculationDetector.candidates(
+                inRuns: note.bodyRuns,
+                referenceValue: { reference in
+                    let value = self.inlineValue(for: reference, visiting: visiting)
+                    return value.isBroken ? nil : value.display
+                },
+                onlyEqualsUTF16Location: shape.equalsUTF16Location
+            )
+            let resolved = candidates.first {
+                $0.equalsUTF16Location == shape.equalsUTF16Location
+            } ?? shape
+            return InlineCalculation(
+                id: anchor?.id ?? UUID(),
+                equalsUTF16Location: shape.equalsUTF16Location,
+                expression: resolved.expression,
+                result: evaluateInlineExpression(resolved.normalizedExpression)
             )
         }
+    }
+
+    private struct CalculationVisitKey: Hashable {
+        let noteID: UUID
+        let calculationID: UUID
+    }
+
+    private final class CalculationVisitState {
+        var keys: Set<CalculationVisitKey> = []
+    }
+
+    private func inlineValue(
+        for reference: InlineReference,
+        visiting: CalculationVisitState
+    ) -> InlineValue {
+        if let calculationID = reference.sourceCalculationID {
+            return inlineCalculationValue(
+                sourceNoteID: reference.sourceNoteID,
+                sourceCalculationID: calculationID,
+                visiting: visiting
+            )
+        }
+        return inlineValue(sourceNoteID: reference.sourceNoteID, sourceAnchorID: reference.sourceAnchorID)
+    }
+
+    private func inlineCalculationValue(
+        sourceNoteID: UUID,
+        sourceCalculationID: UUID,
+        visiting: CalculationVisitState
+    ) -> InlineValue {
+        guard let source = note(sourceNoteID) else {
+            return InlineValue(display: "已失效", isBroken: true)
+        }
+        let key = CalculationVisitKey(noteID: sourceNoteID, calculationID: sourceCalculationID)
+        if visiting.keys.contains(key) {
+            return InlineValue(display: "循环引用", isBroken: true, sourceNoteName: source.displayName)
+        }
+        guard let anchor = source.calculationAnchors.first(where: { $0.id == sourceCalculationID }) else {
+            return InlineValue(display: "已失效", isBroken: true, sourceNoteName: source.displayName)
+        }
+        visiting.keys.insert(key)
+        defer { visiting.keys.remove(key) }
+        var brokenSource: InlineValue?
+        let candidates = InlineCalculationDetector.candidates(
+            inRuns: source.bodyRuns,
+            referenceValue: { reference in
+                let value = self.inlineValue(for: reference, visiting: visiting)
+                if value.isBroken {
+                    if brokenSource == nil || value.display == "循环引用" {
+                        brokenSource = value
+                    }
+                    return nil
+                }
+                return value.display
+            },
+            onlyEqualsUTF16Location: anchor.equalsUTF16Location
+        )
+        guard let candidate = candidates.first(where: {
+            $0.equalsUTF16Location == anchor.equalsUTF16Location
+        }) else {
+            return InlineValue(display: "已失效", isBroken: true, sourceNoteName: source.displayName)
+        }
+        if let brokenSource {
+            return InlineValue(
+                display: brokenSource.display == "循环引用" ? "循环引用" : "算式有误",
+                isBroken: true,
+                sourceNoteName: source.displayName
+            )
+        }
+        let result = evaluateInlineExpression(candidate.normalizedExpression)
+        if result.error != nil || !result.isUsableValue {
+            return InlineValue(display: "算式有误", isBroken: true, sourceNoteName: source.displayName)
+        }
+        return InlineValue(
+            display: result.display,
+            isBroken: false,
+            sourceNoteName: source.displayName
+        )
     }
 
     public func evaluateInlineExpression(_ expression: String) -> LineResult {
@@ -415,6 +582,15 @@ public final class NoteStore: ObservableObject {
         guard state.notes[noteIndex].frame != frame else { return }
         state.notes[noteIndex].frame = frame
         scheduleSave()
+    }
+
+    /// Pins only this note above other windows. Unpinned is the default so
+    /// ordinary desktop notes behave like normal windows.
+    public func setPinned(noteID: UUID, isPinned: Bool) {
+        guard let noteIndex = index(of: noteID) else { return }
+        guard state.notes[noteIndex].isPinned != isPinned else { return }
+        state.notes[noteIndex].isPinned = isPinned
+        commit(recalculate: false)
     }
 
     // MARK: - References
@@ -707,8 +883,8 @@ public final class NoteStore: ObservableObject {
 
     private func migrateFreeformIfNeeded() -> Bool {
         var changed = false
-        if state.schemaVersion < 2 {
-            state.schemaVersion = 2
+        if state.schemaVersion < 4 {
+            state.schemaVersion = 4
             changed = true
         }
         for index in state.notes.indices {
@@ -731,6 +907,16 @@ public final class NoteStore: ObservableObject {
             )
             if reconciled != note.numberAnchors {
                 note.numberAnchors = reconciled
+                changed = true
+            }
+            let reconciledCalculations = Self.reconcileCalculationAnchors(
+                previousViewText: text,
+                newViewText: text,
+                previousAnchors: note.calculationAnchors,
+                candidates: InlineCalculationDetector.candidates(inRuns: note.bodyRuns)
+            )
+            if reconciledCalculations != note.calculationAnchors {
+                note.calculationAnchors = reconciledCalculations
                 changed = true
             }
             state.notes[index] = note
@@ -836,6 +1022,15 @@ public final class NoteStore: ObservableObject {
         private var oldSuffixStart: Int { oldLength - suffix }
         private var newSuffixStart: Int { newLength - suffix }
 
+        /// Maps the location of an existing character (for example the `=` of
+        /// a line-end calculation). Suffix affinity matters when an insertion
+        /// happens immediately before that character.
+        func mappedCharacterLocation(_ location: Int) -> Int {
+            if location < prefix { return location }
+            if location >= oldSuffixStart { return location + delta }
+            return min(prefix, newLength)
+        }
+
         func project(_ range: NSRange) -> NSRange {
             let rawStart = range.location
             let rawEnd = range.location + range.length
@@ -927,6 +1122,41 @@ public final class NoteStore: ObservableObject {
                     utf16Length: token.utf16Length
                 )
             )
+        }
+        return result
+    }
+
+    static func reconcileCalculationAnchors(
+        previousViewText: String,
+        newViewText: String,
+        previousAnchors: [InlineCalculationAnchor],
+        candidates: [InlineCalculationCandidate]
+    ) -> [InlineCalculationAnchor] {
+        let map = TextEditMap(old: previousViewText, new: newViewText)
+        var used = Set<UUID>()
+        var result: [InlineCalculationAnchor] = []
+        result.reserveCapacity(candidates.count)
+        for candidate in candidates {
+            let old = previousAnchors.first { anchor in
+                !used.contains(anchor.id)
+                    && map.mappedCharacterLocation(anchor.equalsUTF16Location)
+                        == candidate.equalsUTF16Location
+            }
+            if let old {
+                used.insert(old.id)
+                result.append(
+                    InlineCalculationAnchor(
+                        id: old.id,
+                        equalsUTF16Location: candidate.equalsUTF16Location
+                    )
+                )
+            } else {
+                result.append(
+                    InlineCalculationAnchor(
+                        equalsUTF16Location: candidate.equalsUTF16Location
+                    )
+                )
+            }
         }
         return result
     }
