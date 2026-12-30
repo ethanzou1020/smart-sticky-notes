@@ -1,0 +1,35 @@
+# Changelog
+
+## 0.2.3 — 2026-12-30
+
+- `@AI` / `#AI` is now dual-mode: calculation requests return a validated formula evaluated locally; open-ended evaluation/advice requests return a short AI-written answer below the prompt (`AI：...`).
+- Real external AI smoke-tested for both modes (one prompt produced a cautious valuation answer; another produced `6000+4000+3000 =` and local result `13000`).
+- Added inline AI response validation and mock Chat Completions coverage for both modes.
+- Refreshed release package (Apple Silicon + Intel universal binary), install guide, FAQ.
+
+## 0.2.2 — 2026-12-29
+
+- Notes now compute arithmetic directly at line end (`=`) without opening any panel.
+- Immediate calculation supports ordinary numbers, full-width operators, thousands separators, unit conversions, and live inline references as operands.
+- Results are derived, read-only overlays; broken references do not show stale results.
+- Added `@AI` / `#AI` command for calculation requests: model returns formula only; local validation and local evaluation; command replaced by formula.
+- Renamed the old formula drawer to “高级” and added syntax hints to the footer.
+
+## 0.2.1 — 2026-12-29
+
+- Fixed Keychain update failure `-25299` by updating items in place and storing new keys in a separate `ai.apiKey.v2` account.
+- Legacy guarded Keychain items are left untouched and can be ignored safely.
+- Added guidance for legacy misconfiguration (`chat.deepseek.com` web URL / display model name) and preserves existing keys.
+
+## 0.2.0 — 2026-12-29
+
+- Major UX correction: free-form paper note replaces formula-first calculator UI.
+- Implemented AppKit `NSTextView` editor with inline number detection, draggable numeric tokens, live inline references, anchor reconciliation, and local persistence.
+- Added guided AI settings with DeepSeek/OpenAI presets.
+- Moved legacy formula rows, Excel aggregation, and old AI sparkles into a collapsed “高级” drawer.
+- Added schema 1 → 2 migration, expanded automated checks for free-form text, anchors and live references, and updated UI snapshots and self-test.
+
+## 0.1.0 — 2026-12-29
+
+- First internal prototype: native macOS menu-bar floating notes, formula engine via JavaScriptCore/mathjs, line-level `$n` references, clipboard TSV, CoreXLSX file binding, live Excel AppleScript reader, OpenAI-compatible AI formula translation, Keychain settings.
+- Initial automated checker had 23 suites / 176 checks and passed real UI acceptance for formula/Excel basics; architecture and acceptance docs written.

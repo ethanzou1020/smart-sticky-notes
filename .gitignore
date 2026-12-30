@@ -1,0 +1,28 @@
+# SwiftPM build products
+.build/
+.swiftpm/
+Package.resolved.bak
+
+# Locally assembled app bundles and archives
+artifacts/SmartSticky.app/
+artifacts/*.zip
+dist/
+releases/
+
+# Web tooling dependencies
+web/node_modules/
+
+# macOS / editor metadata
+.DS_Store
+*.xcuserstate
+*.xcworkspace/xcuserdata/
+*.xcodeproj/xcuserdata/
+
+# Local secrets / exceptions (never commit these)
+.env
+.env.*
+*.p12
+*.key
+*.pem
+*.mobileprovision
+*.provisionprofile
